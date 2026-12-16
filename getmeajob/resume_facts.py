@@ -74,7 +74,7 @@ def extract_resume_facts(path: Path, evaluator: CodexEvaluator) -> list[dict[str
         ]
         try:
             completed = subprocess.run(
-                command, input=prompt, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                command, input=prompt, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 cwd=tmp_path, timeout=evaluator.timeout_seconds, env={**os.environ, "NO_COLOR": "1"},
             )
         except subprocess.TimeoutExpired as exc:

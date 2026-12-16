@@ -1,16 +1,24 @@
 # GetMeAJob
 
-Lokalna aplikacja okienkowa na macOS do zbierania i oceniania ofert pracy. Dane i CV pozostają w `~/Library/Application Support/GetMeAJob`. Ocena przez Codex korzysta z usługi modelu, więc fakty z CV i treść oferty trafiają do Codex; sam zapis aplikacji jest lokalny.
+Lokalna aplikacja okienkowa na Windows i macOS do zbierania i oceniania ofert pracy. Aplikacja zapisuje dane i CV w `%LOCALAPPDATA%\GetMeAJob` na Windows lub `~/Library/Application Support/GetMeAJob` na macOS. Katalog można zmienić przez `GETMEAJOB_DATA_DIR`. Ocena przez Codex przekazuje fakty z CV i treść oferty do usługi modelu.
 
 ## Uruchomienie
 
-Na tym komputerze zależności i interfejs są już zainstalowane. Otwórz dwuklikiem `Uruchom GetMeAJob.command` albo w terminalu:
+Po instalacji kliknij dwukrotnie `Uruchom GetMeAJob.cmd` na Windows lub `Uruchom GetMeAJob.command` na macOS. Do oceny ofert i analizy CV potrzebny jest zalogowany Codex.
 
-```bash
-./.venv/bin/python -m getmeajob
+Pierwsza instalacja wymaga Pythona 3.12 lub nowszego oraz Node.js z npm. Środowisko `.venv` utwórz osobno na każdym systemie.
+
+### Windows (PowerShell, Python 3.13)
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+.\.venv\Scripts\python.exe -m getmeajob
 ```
 
-Pierwsza instalacja w innym środowisku:
+### macOS
 
 ```bash
 python3 -m venv .venv
@@ -19,7 +27,7 @@ cd frontend && npm ci && npm run build && cd ..
 ./.venv/bin/python -m getmeajob
 ```
 
-Tryb developerski bez natywnego okna: `./.venv/bin/python -m getmeajob --web`, adres `http://127.0.0.1:5757`.
+Na obu systemach dodaj `--web` do polecenia uruchamiającego moduł, aby otworzyć panel pod adresem `http://127.0.0.1:5757`.
 
 ## Użycie
 
@@ -29,7 +37,7 @@ Tryb developerski bez natywnego okna: `./.venv/bin/python -m getmeajob --web`, a
 4. W `Do sprawdzenia` otwórz oryginalną ofertę, przejrzyj ocenę i dopiero wtedy kliknij `Zatwierdź`. Odrzucone oferty pozostają dostępne w osobnym widoku.
 5. W nowym zadaniu Codex otwartym dla tego projektu możesz poprosić: „Zaaplikuj przez przeglądarkę na zatwierdzone oferty z GetMeAJob. Użyj lokalnego MCP. Jeśli formularz wymaga informacji nieobecnych w CV, zatrzymaj się i zapytaj mnie. Oznacz jako wysłane dopiero po rzeczywistym wysłaniu.” Notatka z potwierdzeniem jest opcjonalna.
 
-Serwer MCP jest skonfigurowany w `.codex/config.toml` tego projektu. Wymaga zaufania do projektu i może wymagać otwarcia nowego zadania Codex. Polecenie `codex mcp list` powinno pokazać `getmeajob` jako włączony.
+Otwórz w Codex główny katalog repozytorium i oznacz projekt jako zaufany. Konfiguracja `.codex/config.toml` używa polecenia `python3` z PATH do uruchomienia `start_mcp.py`, który wybiera interpreter z lokalnego `.venv`. Na Windows sprawdź, czy `python3 -V` wyświetla wersję Pythona. Po zmianie konfiguracji otwórz nowe zadanie Codex. Polecenie `codex mcp list` powinno pokazać `getmeajob` jako włączony.
 
 W `Ustawienia → Preferencje aplikowania` zapisz instrukcje, stałe odpowiedzi i osobne ścieżki CV PL i EN. Dane są przechowywane w lokalnej bazie. MCP udostępnia odczyt przez `get_application_preferences` i edycję na polecenie właściciela przez `update_application_preferences`. `get_approved_applications` dobiera CV do wykrytego języka opisu. Jeśli brak odpowiedniej ścieżki lub język jest mieszany albo nieustalony, pakiet zawiera główne CV z ustawień.
 
@@ -40,7 +48,7 @@ W `Ustawienia → Preferencje aplikowania` zapisz instrukcje, stałe odpowiedzi 
 cd frontend && npm run build
 ```
 
-Aplikacja preferuje Codex CLI dołączony do ChatGPT lub Codex w `/Applications` (w tym zagnieżdżony pakiet `Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`), a następnie polecenie `codex` z PATH. Dzięki temu aktualizacja aplikacji ChatGPT nie powoduje przełączenia na starszy CLI z PATH i jego nieobsługiwany model domyślny. Własną ścieżkę można ustawić przez `GETMEAJOB_CODEX_EXECUTABLE`.
+Na Windows testy uruchom przez `.\.venv\Scripts\python.exe -m pytest -q`. Aplikacja sprawdza kolejno ścieżkę przekazaną przez Codex Desktop, `codex.exe` w PATH, pakiet OpenAI.Codex z Microsoft Store oraz `codex.cmd` w PATH. Na macOS preferuje CLI dołączony do ChatGPT lub Codex w `/Applications`. Na końcu próbuje polecenia `codex`. Na obu systemach własna ścieżka w `GETMEAJOB_CODEX_EXECUTABLE` ma pierwszeństwo.
 
 Model oceny można zmienić przez `GETMEAJOB_CODEX_MODEL`; bez tej zmiennej model wybiera Codex CLI według swojego domyślnego ustawienia (bez wczytywania konfiguracji użytkownika). Integracja z LM Studio/Bionic, automatyczne uruchamianie sesji aplikacyjnej z okna, harmonogram synchronizacji, wykrywanie wygasłych ofert i pakiet `.app` są kolejnymi przyrostami. JustJoinIT po jednym kliknięciu pobiera wszystkie pasujące oferty w kolejnych partiach do 300, z opóźnieniem między żądaniami. Trwale zapisany postęp pozwala wznowić pobieranie po przerwaniu. Pracuj.pl pobiera domyślnie do 80 kandydatów z dwóch stron wyników, aby nie obciążać serwisów.
 

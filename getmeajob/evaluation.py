@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .codex_cli import find_codex
 from .remote import assess_remote_requirement, remote_rejection_result
 
 
@@ -93,15 +94,7 @@ class CodexEvaluator:
     name = "codex"
 
     def __init__(self, executable: str | None = None, timeout_seconds: int = 180, model: str | None = None):
-        bundled = (
-            Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-            Path("/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-            Path("/Applications/ChatGPT.app/Contents/Resources/codex"),
-            Path("/Applications/Codex.app/Contents/Resources/codex"),
-        )
-        self.executable = executable or os.environ.get("GETMEAJOB_CODEX_EXECUTABLE") or next(
-            (str(path) for path in bundled if path.is_file() and os.access(path, os.X_OK)), "codex"
-        )
+        self.executable = executable or find_codex()
         self.timeout_seconds = timeout_seconds
         self.model = model or os.environ.get("GETMEAJOB_CODEX_MODEL") or None
 
@@ -145,7 +138,7 @@ class CodexEvaluator:
             ]
             try:
                 completed = subprocess.run(
-                    command, input=prompt, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    command, input=prompt, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     cwd=tmp_path, timeout=self.timeout_seconds,
                     env={**os.environ, "NO_COLOR": "1"},
                 )
@@ -153,6 +146,8 @@ class CodexEvaluator:
                 raise RuntimeError(
                     f"Ocena oferty przekroczyła limit {self.timeout_seconds} sekund"
                 ) from exc
+            except OSError as exc:
+                raise RuntimeError("Nie można uruchomić Codex CLI. Sprawdź GETMEAJOB_CODEX_EXECUTABLE.") from exc
             if completed.returncode != 0 or not output_path.exists():
                 # stderr can echo the entire prompt, including candidate facts.
                 errors = [line for line in completed.stderr.splitlines() if line.startswith("ERROR:")]
