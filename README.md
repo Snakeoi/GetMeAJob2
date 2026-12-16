@@ -31,6 +31,8 @@ Tryb developerski bez natywnego okna: `./.venv/bin/python -m getmeajob --web`, a
 
 Serwer MCP jest skonfigurowany w `.codex/config.toml` tego projektu. Wymaga zaufania do projektu i może wymagać otwarcia nowego zadania Codex. Polecenie `codex mcp list` powinno pokazać `getmeajob` jako włączony.
 
+W `Ustawienia → Preferencje aplikowania` zapisz instrukcje, stałe odpowiedzi i osobne ścieżki CV PL i EN. Dane są przechowywane w lokalnej bazie. MCP udostępnia odczyt przez `get_application_preferences` i edycję na polecenie właściciela przez `update_application_preferences`. `get_approved_applications` dobiera CV do wykrytego języka opisu. Jeśli brak odpowiedniej ścieżki lub język jest mieszany albo nieustalony, pakiet zawiera główne CV z ustawień.
+
 ## Weryfikacja
 
 ```bash
@@ -38,7 +40,7 @@ Serwer MCP jest skonfigurowany w `.codex/config.toml` tego projektu. Wymaga zauf
 cd frontend && npm run build
 ```
 
-Aplikacja preferuje Codex CLI dołączony do ChatGPT lub Codex w `/Applications`, a następnie polecenie `codex` z PATH. Własną ścieżkę można ustawić przez `GETMEAJOB_CODEX_EXECUTABLE`.
+Aplikacja preferuje Codex CLI dołączony do ChatGPT lub Codex w `/Applications` (w tym zagnieżdżony pakiet `Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`), a następnie polecenie `codex` z PATH. Dzięki temu aktualizacja aplikacji ChatGPT nie powoduje przełączenia na starszy CLI z PATH i jego nieobsługiwany model domyślny. Własną ścieżkę można ustawić przez `GETMEAJOB_CODEX_EXECUTABLE`.
 
 Model oceny można zmienić przez `GETMEAJOB_CODEX_MODEL`; bez tej zmiennej model wybiera Codex CLI według swojego domyślnego ustawienia (bez wczytywania konfiguracji użytkownika). Integracja z LM Studio/Bionic, automatyczne uruchamianie sesji aplikacyjnej z okna, harmonogram synchronizacji, wykrywanie wygasłych ofert i pakiet `.app` są kolejnymi przyrostami. JustJoinIT po jednym kliknięciu pobiera wszystkie pasujące oferty w kolejnych partiach do 300, z opóźnieniem między żądaniami. Trwale zapisany postęp pozwala wznowić pobieranie po przerwaniu. Pracuj.pl pobiera domyślnie do 80 kandydatów z dwóch stron wyników, aby nie obciążać serwisów.
 

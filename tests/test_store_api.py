@@ -298,16 +298,18 @@ def test_reevaluation_skips_rejected_and_submitted_but_keeps_pending_approved(tm
     store = Store(tmp_path / "db.sqlite3")
     store.set_setting("candidate_profile", SAMPLE_CANDIDATE_PROFILE)
     ids = {}
-    for state in ("open", "approved", "rejected", "submitted"):
+    for state in ("open", "approved", "rejected", "submitted", "recruitment", "failed"):
         original = {**OFFER, "url": f"{OFFER['url']}-{state}", "title": f"Python Developer {state}"}
         store.upsert_offer(original)
         offer_id = next(offer["id"] for offer in store.list_offers() if offer["url"] == original["url"])
         ids[state] = offer_id
         store.save_evaluation(offer_id, evaluation(), "test")
         if state != "open":
-            store.set_decision(offer_id, "approved" if state in {"approved", "submitted"} else "rejected")
-        if state == "submitted":
+            store.set_decision(offer_id, "approved" if state in {"approved", "submitted", "recruitment", "failed"} else "rejected")
+        if state in {"submitted", "recruitment", "failed"}:
             store.mark_submitted(offer_id)
+        if state in {"recruitment", "failed"}:
+            store.set_application_stage(offer_id, state)
         store.upsert_offer({**original, "description": "Updated requirements for Python and Vue"})
         assert store.get_offer(offer_id)["evaluation_stale"]
 
@@ -315,7 +317,7 @@ def test_reevaluation_skips_rejected_and_submitted_but_keeps_pending_approved(tm
     result = JobService(store, evaluator=evaluator).evaluate(list(ids.values()), lambda *_args: None)
 
     assert set(result["completed"]) == {ids["open"], ids["approved"]}
-    assert {error["id"] for error in result["errors"]} == {ids["rejected"], ids["submitted"]}
+    assert {error["id"] for error in result["errors"]} == {ids["rejected"], ids["submitted"], ids["recruitment"], ids["failed"]}
     assert set(evaluator.evaluated_ids) == {ids["open"], ids["approved"]}
     assert store.get_offer(ids["rejected"])["evaluation_stale"]
     assert store.get_offer(ids["submitted"])["evaluation_stale"]
@@ -475,3 +477,53 @@ def test_offer_api_remains_responsive_during_ai_evaluation(tmp_path):
     assert service.operations.current()["status"] == "done"
     assert client.get("/api/offers").json[0]["evaluation"]["score"] == 89
     assert client.get("/api/offers").json[0]["evaluation_stale"]
+
+
+def test_post_submission_stages_preserve_evidence_and_guard_transitions(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    store.upsert_offer(OFFER)
+    offer_id = store.list_offers()[0]["id"]
+    client = create_app(service=JobService(store)).test_client()
+    headers = {"X-Local-Token": client.get("/api/bootstrap").json["token"]}
+    endpoint = f"/api/applications/{offer_id}/stage"
+
+    def stage(status):
+        return client.post(endpoint, json={"status": status}, headers=headers)
+
+    assert stage("recruitment").status_code == 400
+    store.set_decision(offer_id, "approved")
+    assert stage("failed").status_code == 400
+    assert stage("submitted").status_code == 400
+    store.mark_submitted(offer_id, "Dziękujemy", "Notatka")
+    original = store.applications()[0]
+    assert client.post(endpoint, json={"status": "failed"}).status_code == 403
+    assert stage("approved").status_code == 400
+    for status in ("recruitment", "failed"):
+        assert stage(status).status_code == 200
+        current = client.get("/api/applications").json[0]
+        assert current == {**original, "status": status}
+        assert Store(store.path).applications()[0] == current
+        for decision in ("none", "approved", "rejected"):
+            assert client.post(f"/api/offers/{offer_id}/decision", json={"decision": decision}, headers=headers).status_code == 400
+        assert client.post(f"/api/applications/{offer_id}/submitted", json={}, headers=headers).status_code == 400
+        assert client.post(f"/api/applications/{offer_id}/not-submitted", headers=headers).status_code == 400
+    assert stage("failed").status_code == 400
+    # Correct mistakes in either direction, retaining all original submission data.
+    for status in ("recruitment", "submitted", "failed", "submitted"):
+        assert stage(status).status_code == 200
+        assert client.get("/api/applications").json[0] == {**original, "status": status}
+        assert Store(store.path).applications()[0] == {**original, "status": status}
+    assert stage("submitted").status_code == 400
+    assert store.get_offer(offer_id)["decision"] == "approved"
+    assert client.post("/api/applications/missing/stage", json={"status": "failed"}, headers=headers).status_code == 400
+
+
+def test_submitted_application_can_fail_without_recruitment(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    store.upsert_offer(OFFER)
+    offer_id = store.list_offers()[0]["id"]
+    store.set_decision(offer_id, "approved")
+    store.mark_submitted(offer_id, "Potwierdzenie")
+    store.set_application_stage(offer_id, "failed")
+    assert store.applications()[0]["status"] == "failed"
+    assert store.applications()[0]["confirmation"] == "Potwierdzenie"

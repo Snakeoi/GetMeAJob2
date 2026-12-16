@@ -221,7 +221,7 @@ class JobService:
         errors_by_index: dict[int, dict[str, str]] = {}
         submitted_ids = {
             application["offer_id"] for application in self.store.applications()
-            if application["status"] == "submitted"
+            if application["status"] in {"submitted", "recruitment", "failed"}
         }
         for index, offer_id in enumerate(ids):
             offer = self.store.get_offer(offer_id)

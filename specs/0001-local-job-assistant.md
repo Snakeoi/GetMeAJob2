@@ -38,6 +38,8 @@ Widok `Oferty` pokazuje wyłącznie pozycje bez oceny AI i bez decyzji użytkown
 
 Widok `Wysłane` korzysta z tej samej listy, wyszukiwarki i szczegółów oferty co pozostałe kolejki. Pokazuje datę i potwierdzenie wysłania. Przycisk `Nie wysłane` przywraca aplikację do zatwierdzonych, usuwając datę, potwierdzenie i notatkę wysłania.
 
+Po wysłaniu aplikacji właściciel może przenieść ją z widoku `Wysłane` do `Rekrutacja` lub `Niepowodzenie`. Z `Rekrutacji` można przejść do `Niepowodzenia`. Pomyłki można poprawić: z `Niepowodzenia` wrócić do `Rekrutacji`, a z obu etapów do `Wysłanych`. Cofnięcie do `Wysłanych` nie oznacza ponownego wysłania aplikacji. Każdy etap ma osobną listę, licznik, wyszukiwarkę i szczegóły oferty. Zmiana etapu zachowuje datę, potwierdzenie i notatkę wysłania. `Niepowodzenie` oznacza wynik wysłanej aplikacji, a `Odrzucone` decyzję przed wysłaniem. Aplikacje w obu nowych etapach nie wracają do kolejki wysyłania, oceny AI ani decyzji zbiorczych; nie można zmieniać ich decyzji ani oznaczać ich jako niewysłane.
+
 W ustawieniach przycisk `Wyciągnij fakty z CV` odczytuje aktualnie wgrany PDF i przygotowuje fakty za pomocą Codex. Wynik trafia do edytowalnego pola, a profil kandydata zmienia się dopiero po przejrzeniu faktów i kliknięciu `Zapisz`. Aplikacja wiąże zapisane fakty z hashem zawartości PDF: po wgraniu innego CV przypomina o ponownej analizie, a po wgraniu identycznego pliku pokazuje, że fakty już zapisano dla tego CV. Niezapisana propozycja faktów nie daje statusu ukończenia. PDF bez warstwy tekstowej wymaga OCR.
 
 Wgranie CV zachowuje oryginalną nazwę pliku jako metadane przy lokalnej kopii `resume.pdf`. Dla wcześniej wgranych plików bez tej informacji interfejs pokazuje nazwę lokalnej kopii i wyjaśnia, że ponowne wgranie przywróci dokładną nazwę pliku; nie używa tytułu zapisanego wewnątrz PDF. Przycisk `Podgląd CV` otwiera aktualny PDF w oknie aplikacji; trasa podglądu wymaga lokalnego tokenu sesji i nie przechowuje wyniku w pamięci podręcznej.
@@ -99,6 +101,8 @@ Profil startowy wynikający z dostarczonego CV: Python i Flask, Vue, REST, SQL i
 
 ## Składanie aplikacji przez Codex
 
+W `Ustawienia → Preferencje aplikowania` właściciel może zapisać w SQLite własne instrukcje, stałe odpowiedzi i ścieżki do CV po polsku i angielsku. `get_application_preferences` udostępnia zapisane ustawienia, a `update_application_preferences` edytuje je na polecenie właściciela. Pakiet z `get_approved_applications` zawiera CV dla wykrytego języka ogłoszenia lub główne CV, gdy brakuje odpowiedniej ścieżki.
+
 1. Użytkownik przegląda ocenione oferty, ich uzasadnienia i oryginalne ogłoszenia, po czym zatwierdza jedną lub więcej ofert do wysłania. Bez zatwierdzenia Codex nie rozpoczyna formularza aplikacyjnego.
 2. Aplikacja przygotowuje pakiet: adres oferty, profil kandydata, zatwierdzony plik CV, dane do formularza i historię wcześniejszych aplikacji.
 3. Codex otwiera formularz w przeglądarce, wypełnia pola i identyfikuje dodatkowe pytania oraz zgody.
@@ -154,3 +158,9 @@ Parser zachowuje opis, wymagania, języki, obowiązki, lokalizacje, tryb pracy i
 Źródła `bulldogjob` i `solidjobs` korzystają z publicznych map ogłoszeń oraz stron ofert. Konektory sprawdzają robots.txt, domenę przekierowań i ograniczają odczyt do 150 najnowszych kandydatów z nazwą odpowiadającą stanowiskom zapisanym w profilu. Dla Bulldogjob używana jest oficjalna domena `bulldogjob.com`, ponieważ polska domena zwraca stronę ochronną Cloudflare; import linku `.pl` jest przekształcany na odpowiadający adres `.com`. W raporcie zapisuje się liczbę pozycji w mapie, kandydatów i błędów szczegółów.
 
 theprotocol.it udostępnia mapę aktualnych ofert wskazaną w robots.txt, ale zarówno mapa, jak i lista oraz szczegóły ofert zwracają lokalnemu klientowi HTTP ekran ochronny Cloudflare. Publiczny podgląd tekstowy również zwraca ekran ochronny. Konektor nie jest rejestrowany, dopóki nie będzie dostępnej ścieżki odczytu, którą można zweryfikować na aktualnych ogłoszeniach.
+
+## Komentarze do ofert
+
+W szczegółach każdej oferty dostępne są zakładki `Szczegóły` i `Komentarze`. Właściciel może dodać notatkę, edytować ją lub usunąć po potwierdzeniu przy komentarzu. Komentarze pokazują datę i godzinę dodania oraz informację o edycji; najnowsze są na początku. Treść jest zwykłym tekstem (bez wykonywania HTML), od 1 do 10 000 znaków po usunięciu białych znaków na brzegach.
+
+Komentarze są zapisane w SQLite i przypisane do oferty niezależnie od jej oceny i etapu aplikacji. Aktualizacja ogłoszenia, ponowna ocena i zmiana etapu nie usuwają notatek. Istniejąca baza automatycznie otrzymuje nową tabelę. Reset bazy usuwa komentarze razem z ofertami, zachowując je w kopii zapasowej. Operacje zapisu, edycji i usuwania wymagają lokalnego tokenu sesji i sprawdzają przypisanie komentarza do oferty.

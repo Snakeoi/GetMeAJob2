@@ -1,4 +1,5 @@
 <script setup>
+import OfferComments from './OfferComments.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowDownToLine, ArrowRight, BadgeCheck, BriefcaseBusiness, Check, ChevronRight,
@@ -13,10 +14,19 @@ const section = ref('overview')
 const offers = ref([])
 const applications = ref([])
 const selectedId = ref(null)
+const detailTab = ref('details')
 const token = ref('')
 const searchProfile = ref(null)
 const decisionProfile = ref(null)
 const candidateProfile = ref(null)
+const applicationPreferences = ref(null)
+const savedApplicationPreferences = ref(null)
+const applicationPreferencesSaving = ref(false)
+const applicationPreferenceChanges = computed(() => Object.fromEntries(
+  Object.entries(applicationPreferences.value || {}).filter(
+    ([key, value]) => value !== savedApplicationPreferences.value?.[key],
+  ),
+))
 const resumeName = ref(null)
 const resumeNameKnown = ref(false)
 const resumeFactsStatus = ref('missing')
@@ -38,6 +48,8 @@ const pendingSubmission = ref(null)
 const submissionConfirmation = ref('')
 const submissionSaving = ref(false)
 const unsubmissionSaving = ref(false)
+const stageSaving = ref(false)
+const postSubmissionLabels = { submitted: 'Wysłano', recruitment: 'Rekrutacja', failed: 'Niepowodzenie' }
 const showDatabaseReset = ref(false)
 const databaseResetConfirmation = ref('')
 const databaseResetSaving = ref(false)
@@ -54,6 +66,7 @@ const clock = ref(Date.now())
 let poller = null
 let clockTimer = null
 let polling = false
+let applicationRequest = 0
 
 const nav = [
   { id: 'overview', label: 'Przegląd', icon: LayoutDashboard },
@@ -62,6 +75,8 @@ const nav = [
   { id: 'approved', label: 'Zatwierdzone', icon: FolderCheck },
   { id: 'rejected', label: 'Odrzucone', icon: ThumbsDown },
   { id: 'submitted', label: 'Wysłane', icon: BadgeCheck },
+  { id: 'recruitment', label: 'Rekrutacja', icon: BriefcaseBusiness },
+  { id: 'failed', label: 'Niepowodzenie', icon: ThumbsDown },
   { id: 'settings', label: 'Ustawienia', icon: Settings2 },
 ]
 
@@ -79,12 +94,14 @@ const positiveSummary = computed(() => (selected.value?.evaluation?.matches || [
 const negativeSummary = computed(() => selected.value?.evaluation?.gaps || [])
 const selectedApplication = computed(() => applications.value.find((item) => item.offer_id === selectedId.value) || null)
 const pendingApprovedIds = computed(() => new Set(applications.value.filter((item) => item.status === 'approved').map((item) => item.offer_id)))
-const submittedOfferIds = computed(() => new Set(applications.value.filter((item) => item.status === 'submitted').map((item) => item.offer_id)))
+const applicationStages = computed(() => Object.fromEntries(applications.value.map((item) => [item.offer_id, item.status])))
+const postSubmissionIds = computed(() => new Set(applications.value.filter((item) => item.status in postSubmissionLabels).map((item) => item.offer_id)))
+const selectedIsPostSubmission = computed(() => Boolean(postSubmissionLabels[selectedApplication.value?.status]))
 const unevaluatedOfferIds = computed(() => offers.value
   .filter((item) => item.decision === 'none' && !item.evaluation)
   .map((item) => item.id))
 const staleOfferIds = computed(() => offers.value
-  .filter((item) => item.evaluation && item.evaluation_stale && item.decision !== 'rejected' && !submittedOfferIds.value.has(item.id))
+  .filter((item) => item.evaluation && item.evaluation_stale && item.decision !== 'rejected' && !postSubmissionIds.value.has(item.id))
   .map((item) => item.id))
 const counters = computed(() => ({
   all: offers.value.length,
@@ -95,6 +112,8 @@ const counters = computed(() => ({
   recommended: offers.value.filter((item) => !item.evaluation_stale && item.evaluation?.recommendation === 'aplikuj' && item.decision === 'none').length,
   approved: offers.value.filter((item) => pendingApprovedIds.value.has(item.id)).length,
   submitted: applications.value.filter((item) => item.status === 'submitted').length,
+  recruitment: applications.value.filter((item) => item.status === 'recruitment').length,
+  failed: applications.value.filter((item) => item.status === 'failed').length,
 }))
 const bulkEligible = computed(() => {
   const pending = offers.value.filter((item) => item.decision === 'none' && item.evaluation && !item.evaluation_stale)
@@ -109,7 +128,7 @@ const visibleOffers = computed(() => {
   if (section.value === 'review') result = result.filter((item) => item.decision === 'none' && item.evaluation)
   if (section.value === 'approved') result = result.filter((item) => pendingApprovedIds.value.has(item.id))
   if (section.value === 'rejected') result = result.filter((item) => item.decision === 'rejected')
-  if (section.value === 'submitted') result = result.filter((item) => submittedOfferIds.value.has(item.id))
+  if (section.value in postSubmissionLabels) result = result.filter((item) => applicationStages.value[item.id] === section.value)
   const query = search.value.trim().toLowerCase()
   if (query) result = result.filter((item) => `${item.title} ${item.company} ${item.description}`.toLowerCase().includes(query))
   return result
@@ -125,6 +144,8 @@ const emptyListMessage = computed(() => {
   if (section.value === 'approved') return 'Brak zatwierdzonych ofert.'
   if (section.value === 'rejected') return 'Brak odrzuconych ofert.'
   if (section.value === 'submitted') return 'Brak wysłanych aplikacji.'
+  if (section.value === 'recruitment') return 'Brak aplikacji w rekrutacji.'
+  if (section.value === 'failed') return 'Brak aplikacji zakończonych niepowodzeniem.'
   return 'Brak ofert.'
 })
 const operationElapsed = computed(() => {
@@ -159,7 +180,7 @@ async function boot() {
     availableSources.value = data.sources || []
     selectedSyncSourceIds.value = availableSources.value.map((source) => source.id)
     candidateFactsText.value = data.candidate_profile.facts.map((fact) => fact.text).join('\n')
-    await refresh()
+    await Promise.all([refresh(), loadApplicationPreferences()])
   } catch (exc) {
     error.value = exc.message
   }
@@ -179,16 +200,25 @@ function setSearchProfile(profile, candidate) {
 }
 
 async function refresh() {
-  const [newOffers, newApplications] = await Promise.all([api('/api/offers'), api('/api/applications')])
+  const [newOffers] = await Promise.all([api('/api/offers'), refreshApplications()])
   offers.value = newOffers
-  applications.value = newApplications
   if (!newOffers.some((item) => item.id === selectedId.value)) selectedId.value = newOffers[0]?.id || null
 }
 
+async function refreshApplications() {
+  const request = ++applicationRequest
+  const updated = await api('/api/applications', { cache: 'no-store' })
+  if (request === applicationRequest) applications.value = updated
+}
+
 async function pollOperation() {
-  if (operation.value.status !== 'running' || polling) return
+  if (polling) return
   polling = true
   try {
+    if (operation.value.status !== 'running') {
+      await refreshApplications()
+      return
+    }
     const next = await api('/api/operation')
     const progressChanged = next.current !== operation.value.current
     operation.value = next
@@ -416,6 +446,18 @@ async function confirmSubmission() {
   finally { submissionSaving.value = false }
 }
 
+async function changeApplicationStage(application, status) {
+  if (stageSaving.value) return
+  try {
+    stageSaving.value = true
+    error.value = ''
+    await api(`/api/applications/${application.offer_id}/stage`, { method: 'POST', body: JSON.stringify({ status }) })
+    await refresh()
+    notice.value = `Nowy etap aplikacji: ${postSubmissionLabels[status]}.`
+  } catch (exc) { error.value = exc.message }
+  finally { stageSaving.value = false }
+}
+
 async function markNotSubmitted(application) {
   if (unsubmissionSaving.value) return
   try {
@@ -457,7 +499,29 @@ async function bootAfterReset() {
   resumeFactsStatus.value = data.resume_facts_status
   lastSyncReport.value = data.last_sync_report
   candidateFactsText.value = data.candidate_profile.facts.map((fact) => fact.text).join('\n')
-  await refresh()
+  applicationPreferences.value = null
+  await Promise.all([refresh(), loadApplicationPreferences()])
+}
+
+async function loadApplicationPreferences() {
+  savedApplicationPreferences.value = await api('/api/application-preferences', {
+    headers: { 'X-Local-Token': token.value },
+  })
+  applicationPreferences.value = { ...savedApplicationPreferences.value }
+}
+
+async function saveApplicationPreferences() {
+  if (applicationPreferencesSaving.value) return
+  applicationPreferencesSaving.value = true
+  error.value = ''
+  try {
+    savedApplicationPreferences.value = await api('/api/application-preferences', {
+      method: 'PUT', body: JSON.stringify(applicationPreferenceChanges.value),
+    })
+    applicationPreferences.value = { ...savedApplicationPreferences.value }
+    notice.value = 'Zapisano preferencje aplikowania.'
+  } catch (exc) { error.value = exc.message }
+  finally { applicationPreferencesSaving.value = false }
 }
 
 function pickSection(id) {
@@ -468,7 +532,7 @@ function pickSection(id) {
 }
 
 function openOffer(offer) {
-  section.value = submittedOfferIds.value.has(offer.id) ? 'submitted'
+  section.value = postSubmissionIds.value.has(offer.id) ? applicationStages.value[offer.id]
     : offer.decision === 'rejected' ? 'rejected'
       : pendingApprovedIds.value.has(offer.id) ? 'approved'
         : offer.evaluation ? 'review' : 'offers'
@@ -523,14 +587,14 @@ function offerCardClass(offer) {
 }
 
 function overviewLabel(offer) {
-  if (submittedOfferIds.value.has(offer.id)) return 'Wysłano'
+  if (postSubmissionIds.value.has(offer.id)) return postSubmissionLabels[applicationStages.value[offer.id]]
   if (pendingApprovedIds.value.has(offer.id)) return 'Zatwierdzona'
   if (offer.decision === 'rejected') return 'Odrzucona'
   return recommendationLabel(offer)
 }
 
 function overviewClass(offer) {
-  if (submittedOfferIds.value.has(offer.id)) return 'submitted'
+  if (postSubmissionIds.value.has(offer.id)) return applicationStages.value[offer.id] === 'failed' ? 'rejected' : 'submitted'
   if (pendingApprovedIds.value.has(offer.id)) return 'approved'
   if (offer.decision === 'rejected') return 'rejected'
   return recommendationClass(offer)
@@ -563,7 +627,7 @@ onUnmounted(() => {
           <b v-if="item.id === 'review' && counters.review">{{ counters.review }}</b>
           <b v-if="item.id === 'approved' && counters.approved">{{ counters.approved }}</b>
           <b v-if="item.id === 'rejected' && counters.rejected">{{ counters.rejected }}</b>
-          <b v-if="item.id === 'submitted' && counters.submitted">{{ counters.submitted }}</b>
+          <b v-if="item.id in postSubmissionLabels && counters[item.id]">{{ counters[item.id] }}</b>
         </button>
       </nav>
     </aside>
@@ -612,16 +676,22 @@ onUnmounted(() => {
         <div v-else class="overview-list"><button v-for="offer in offers.slice(0, 5)" :key="offer.id" class="overview-row" @click="openOffer(offer)"><span class="company-avatar">{{ offer.company?.slice(0, 1) || '?' }}</span><span class="overview-info"><strong>{{ offer.title }}</strong><small>{{ offer.company }} · {{ offer.remote_mode === 'remote' ? 'Zdalnie' : offer.location }} · {{ sourceLabel(offer.source) }}</small></span><span :class="['recommendation', overviewClass(offer)]">{{ overviewLabel(offer) }}</span><ChevronRight :size="18" /></button></div>
       </template>
 
-      <template v-else-if="['offers', 'review', 'approved', 'rejected', 'submitted'].includes(section)">
+      <template v-else-if="['offers', 'review', 'approved', 'rejected', 'submitted', 'recruitment', 'failed'].includes(section)">
         <div class="page-intro compact minimal-intro"><h1>{{ activeTitle }}</h1><button v-if="section === 'offers' && counters.unrated" class="outline-button" @click="startUnevaluatedEvaluation" :disabled="operation.status === 'running'"><Sparkles :size="16" /> Oceń nieocenione oferty <b>{{ counters.unrated }}</b></button><button v-if="['review', 'approved'].includes(section) && counters.stale" class="outline-button" @click="startStaleEvaluation" :disabled="operation.status === 'running'"><RotateCw :size="16" /> Oceń ponownie nieaktualne <b>{{ counters.stale }}</b></button></div>
         <div v-if="section === 'review' && decisionProfile" class="bulk-actions"><button class="primary-button" :disabled="!bulkEligible.approved" @click="bulkDecide('approved')"><Check :size="15" /> Zatwierdź ≥{{ decisionProfile.approve_min_score }}/100 <span v-if="bulkEligible.approved">({{ bulkEligible.approved }})</span></button><button class="soft-button danger" :disabled="!bulkEligible.rejected" @click="bulkDecide('rejected')"><ThumbsDown :size="15" /> Odrzuć &lt;{{ decisionProfile.reject_below_score }}/100 <span v-if="bulkEligible.rejected">({{ bulkEligible.rejected }})</span></button><span class="bulk-hint">Bez decyzji i z aktualną oceną · <button class="text-button" @click="pickSection('settings')">Zmień progi</button></span></div>
         <div class="list-toolbar"><div class="search-box"><Search :size="17" /><input v-model="search" placeholder="Szukaj stanowiska lub firmy…" /></div><span class="list-count">{{ visibleOffers.length }} {{ offerCountNoun(visibleOffers.length) }}</span></div>
         <div :class="['offers-layout', { 'empty-state': !visibleOffers.length }]">
-          <div class="offer-list"><div v-if="!visibleOffers.length" class="list-empty">{{ emptyListMessage }}</div><button v-for="offer in visibleOffers" :key="offer.id" :class="['offer-card', { selected: selectedId === offer.id }]" @click="selectedId = offer.id"><div class="offer-card-head"><span class="company-avatar">{{ offer.company?.slice(0, 1) || '?' }}</span><span class="source-badge">{{ sourceLabel(offer.source) }}</span><span :class="['recommendation', offerCardClass(offer)]">{{ offerCardLabel(offer) }}</span><span v-if="offer.evaluation" class="offer-score">{{ offer.evaluation.score }}/100</span></div><strong>{{ offer.title }}</strong><span class="company-name">{{ offer.company }}</span><div class="offer-meta"><span><MapPin :size="14" /> {{ offer.remote_mode === 'remote' ? 'Zdalnie' : offer.remote_mode === 'hybrid' ? 'Hybrydowo' : offer.location || 'Nieznane' }}</span><span><Wallet :size="14" /> {{ salaryText(offer.salary) }}</span></div><div class="offer-card-bottom"><span>{{ offer.contract_types.join(' / ') || 'Umowa nieznana' }}</span><span v-if="submittedOfferIds.has(offer.id)" class="approved-text"><Check :size="13" /> Wysłano</span><span v-else-if="pendingApprovedIds.has(offer.id)" class="approved-text"><Check :size="13" /> Zatwierdzona</span></div></button></div>
+          <div class="offer-list"><div v-if="!visibleOffers.length" class="list-empty">{{ emptyListMessage }}</div><button v-for="offer in visibleOffers" :key="offer.id" :class="['offer-card', { selected: selectedId === offer.id }]" @click="selectedId = offer.id"><div class="offer-card-head"><span class="company-avatar">{{ offer.company?.slice(0, 1) || '?' }}</span><span class="source-badge">{{ sourceLabel(offer.source) }}</span><span :class="['recommendation', offerCardClass(offer)]">{{ offerCardLabel(offer) }}</span><span v-if="offer.evaluation" class="offer-score">{{ offer.evaluation.score }}/100</span></div><strong>{{ offer.title }}</strong><span class="company-name">{{ offer.company }}</span><div class="offer-meta"><span><MapPin :size="14" /> {{ offer.remote_mode === 'remote' ? 'Zdalnie' : offer.remote_mode === 'hybrid' ? 'Hybrydowo' : offer.location || 'Nieznane' }}</span><span><Wallet :size="14" /> {{ salaryText(offer.salary) }}</span></div><div class="offer-card-bottom"><span>{{ offer.contract_types.join(' / ') || 'Umowa nieznana' }}</span><span v-if="postSubmissionIds.has(offer.id)" class="approved-text"><Check :size="13" /> {{ postSubmissionLabels[applicationStages[offer.id]] }}</span><span v-else-if="pendingApprovedIds.has(offer.id)" class="approved-text"><Check :size="13" /> Zatwierdzona</span></div></button></div>
           <div v-if="selected" class="detail-panel"><div class="detail-top"><div class="detail-company"><span class="company-avatar large">{{ selected.company?.slice(0, 1) || '?' }}</span><div><span>OFERTA PRACY · {{ sourceLabel(selected.source) }}</span><h2>{{ selected.title }}</h2><p>{{ selected.company }} · {{ selected.location || 'Lokalizacja nieznana' }}</p></div></div><a :href="selected.url" target="_blank" rel="noopener noreferrer" class="icon-button" :title="`Otwórz oryginalną ofertę w ${sourceLabel(selected.source)}`"><ExternalLink :size="18" /></a></div><div class="detail-badges"><span title="Język rozpoznany automatycznie na podstawie oryginalnego opisu oferty.">Język opisu: {{ descriptionLanguageLabels[selected.description_language] || descriptionLanguageLabels.unknown }}</span><span class="source-detail-badge">Źródło: {{ sourceLabel(selected.source) }}</span><span><MapPin :size="14" /> {{ selected.remote_mode === 'remote' ? 'W pełni zdalnie' : selected.remote_mode }}</span><span><BriefcaseBusiness :size="14" /> {{ selected.contract_types.join(' / ') || 'Nieznana umowa' }}</span><span><Wallet :size="14" /> {{ salaryText(selected.salary) }}</span></div>
-            <div class="detail-actions detail-actions-top"><button v-if="selected.evaluation && selected.decision !== 'rejected' && selectedApplication?.status !== 'submitted'" class="outline-button" :disabled="operation.status === 'running'" @click="startEvaluation([selected.id])"><RotateCw :size="15" /> Oceń ponownie</button><span class="actions-spacer"></span><button v-if="selectedApplication?.status === 'submitted'" class="outline-button" :disabled="unsubmissionSaving" @click="markNotSubmitted(selectedApplication)"><RotateCw :size="15" /> {{ unsubmissionSaving ? 'Zapisuję…' : 'Nie wysłane' }}</button><template v-else-if="selected.decision === 'rejected'"><span class="rejected-label">Odrzucona</span><button class="outline-button" @click="decide('none')">Cofnij odrzucenie</button></template><template v-else><button class="soft-button danger" @click="decide('rejected')"><ThumbsDown :size="15" /> Odrzuć</button><button v-if="selected.decision === 'approved'" class="outline-button" @click="decide('none')">Cofnij zatwierdzenie</button><button v-if="selectedApplication?.status === 'approved'" class="primary-button" @click="markSubmitted(selectedApplication)"><BadgeCheck :size="16" /> Wysłane</button><button v-else class="primary-button" :disabled="!selected.evaluation || selected.evaluation_stale" @click="decide('approved')"><Check :size="16" /> Zatwierdź</button></template></div>
-            <div v-if="selectedApplication?.status === 'submitted'" class="eval-section"><p>Wysłano: {{ new Date(selectedApplication.submitted_at).toLocaleDateString('pl-PL') }}</p><p v-if="selectedApplication.confirmation">{{ selectedApplication.confirmation }}</p></div>
-            <div v-if="selected.evaluation_stale && selected.decision !== 'rejected' && selectedApplication?.status !== 'submitted'" class="stale-notice"><CircleAlert :size="16" /><span>Ocena nieaktualna. Oferta lub profil zmieniły się od czasu analizy. Oceń ponownie przed zatwierdzeniem.</span></div>
+            <div class="detail-actions detail-actions-top"><button v-if="selected.evaluation && selected.decision !== 'rejected' && !selectedIsPostSubmission" class="outline-button" :disabled="operation.status === 'running'" @click="startEvaluation([selected.id])"><RotateCw :size="15" /> Oceń ponownie</button><span class="actions-spacer"></span><template v-if="selectedIsPostSubmission"><button v-if="selectedApplication.status === 'submitted'" class="outline-button" :disabled="unsubmissionSaving || stageSaving" @click="markNotSubmitted(selectedApplication)"><RotateCw :size="15" /> {{ unsubmissionSaving ? 'Zapisuję…' : 'Nie wysłane' }}</button><button v-if="['recruitment', 'failed'].includes(selectedApplication.status)" class="outline-button" :disabled="stageSaving || unsubmissionSaving" @click="changeApplicationStage(selectedApplication, 'submitted')"><RotateCw :size="15" /> Cofnij do wysłanych</button><button v-if="['submitted', 'failed'].includes(selectedApplication.status)" class="primary-button" :disabled="stageSaving || unsubmissionSaving" @click="changeApplicationStage(selectedApplication, 'recruitment')"><BriefcaseBusiness :size="15" /> {{ selectedApplication.status === 'failed' ? 'Cofnij do rekrutacji' : 'Rekrutacja' }}</button><button v-if="['submitted', 'recruitment'].includes(selectedApplication.status)" class="soft-button danger" :disabled="stageSaving || unsubmissionSaving" @click="changeApplicationStage(selectedApplication, 'failed')"><ThumbsDown :size="15" /> Niepowodzenie</button></template><template v-else-if="selected.decision === 'rejected'"><span class="rejected-label">Odrzucona</span><button class="outline-button" @click="decide('none')">Cofnij odrzucenie</button></template><template v-else><button class="soft-button danger" @click="decide('rejected')"><ThumbsDown :size="15" /> Odrzuć</button><button v-if="selected.decision === 'approved'" class="outline-button" @click="decide('none')">Cofnij zatwierdzenie</button><button v-if="selectedApplication?.status === 'approved'" class="primary-button" @click="markSubmitted(selectedApplication)"><BadgeCheck :size="16" /> Wysłane</button><button v-else class="primary-button" :disabled="!selected.evaluation || selected.evaluation_stale" @click="decide('approved')"><Check :size="16" /> Zatwierdź</button></template></div>
+            <div class="offer-detail-tabs" aria-label="Widok oferty">
+              <button type="button" :class="{ active: detailTab === 'details' }" :aria-pressed="detailTab === 'details'" @click="detailTab = 'details'">Szczegóły</button>
+              <button type="button" :class="{ active: detailTab === 'comments' }" :aria-pressed="detailTab === 'comments'" @click="detailTab = 'comments'">Komentarze</button>
+            </div>
+            <OfferComments v-show="detailTab === 'comments'" :offer-id="selected.id" :api="api" />
+            <div v-show="detailTab === 'details'">
+            <div v-if="selectedIsPostSubmission" class="eval-section"><p>Etap: {{ postSubmissionLabels[selectedApplication.status] }}</p><p>Wysłano: {{ new Date(selectedApplication.submitted_at).toLocaleDateString('pl-PL') }}</p><p v-if="selectedApplication.confirmation">{{ selectedApplication.confirmation }}</p></div>
+            <div v-if="selected.evaluation_stale && selected.decision !== 'rejected' && !selectedIsPostSubmission" class="stale-notice"><CircleAlert :size="16" /><span>Ocena nieaktualna. Oferta lub profil zmieniły się od czasu analizy. Oceń ponownie przed zatwierdzeniem.</span></div>
             <div v-if="selected.evaluation" class="evaluation-block"><div class="evaluation-heading"><div><span class="eyebrow">OCENA DOPASOWANIA</span><h3 :class="recommendationClass(selected)">{{ recommendationLabel(selected) }}</h3></div><div class="score-ring">{{ selected.evaluation.score }}<small>/100</small></div></div><div class="evaluation-summary" aria-label="Podsumowanie oceny">
               <section class="summary-paragraph summary-positive" aria-label="Mocne strony">
                 <h4>Mocne strony</h4>
@@ -641,6 +711,7 @@ onUnmounted(() => {
             </div><div v-if="selected.evaluation.requirements?.length" class="eval-section"><h4><Search :size="17" /> Faktyczne wymagania oferty</h4><ul><li v-for="requirement in selected.evaluation.requirements" :key="requirement">{{ requirement }}</li></ul></div><div v-if="selected.evaluation.matches?.length" class="eval-section"><h4><BadgeCheck :size="17" /> Dlaczego pasujesz</h4><div v-for="(match, index) in selected.evaluation.matches" :key="index" class="evidence"><strong>{{ match.requirement }}</strong><p>{{ match.explanation }}</p><small>Dowód z CV: {{ candidateProfile?.facts.find((fact) => fact.id === match.candidate_fact_id)?.text || match.candidate_fact_id }}</small></div></div><div v-if="selected.evaluation.gaps?.length" class="eval-section"><h4><CircleAlert :size="17" /> Luki i ryzyka</h4><ul><li v-for="gap in selected.evaluation.gaps" :key="gap"><template v-for="(part, index) in emphasizedParts(gap)" :key="index"><strong v-if="part.bold">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></li></ul></div><div v-if="selected.evaluation.unknowns?.length" class="eval-section"><h4><Search :size="17" /> Co warto sprawdzić</h4><ul><li v-for="unknown in selected.evaluation.unknowns" :key="unknown">{{ unknown }}</li></ul></div></div>
             <div v-else class="unevaluated"><h3>Brak oceny</h3><button class="primary-button" :disabled="operation.status === 'running'" @click="startEvaluation([selected.id])"><Sparkles :size="16" /> Oceń ofertę</button></div>
             <details class="offer-description"><summary>Pełny opis oferty</summary><p>{{ selected.description }}</p></details>
+            </div>
           </div><div v-else-if="visibleOffers.length" class="detail-panel detail-empty">Wybierz ofertę z listy.</div>
         </div>
         <div v-if="section === 'approved' && counters.approved" class="codex-banner"><strong>Aplikowanie</strong><span>W Codex: „Zaaplikuj na zatwierdzone oferty z GetMeAJob”.</span></div>
@@ -674,6 +745,25 @@ onUnmounted(() => {
             <p v-else-if="resumeFactsStatus === 'needs-extraction'" class="resume-facts-status pending"><CircleAlert :size="16" /> Dla tego CV nie zapisano jeszcze wyciągniętych faktów. Wyciągnij je i zapisz.</p>
             <div class="field facts-field"><label>Fakty z CV</label><textarea v-model="candidateFactsText" rows="11"></textarea><small>Analiza przekazuje tekst CV do wybranego modelu Codex. Sprawdź wynik przed zapisaniem. Jeden fakt w wierszu; po zmianie faktów odśwież oceny.</small></div>
           </section>
+          <form v-if="applicationPreferences" class="settings-card application-preferences" @submit.prevent="saveApplicationPreferences">
+            <div class="settings-card-header"><h2>Preferencje aplikowania</h2></div>
+            <div class="two-fields">
+              <div class="field">
+                <label for="application-resume-pl">Ścieżka do CV po polsku</label>
+                <input id="application-resume-pl" v-model="applicationPreferences.resume_path_pl" :disabled="applicationPreferencesSaving" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="application-resume-en">Ścieżka do CV po angielsku</label>
+                <input id="application-resume-en" v-model="applicationPreferences.resume_path_en" :disabled="applicationPreferencesSaving" spellcheck="false" />
+              </div>
+            </div>
+            <div class="field facts-field">
+              <label for="application-instructions">Instrukcje i stałe odpowiedzi do formularzy</label>
+              <textarea id="application-instructions" v-model="applicationPreferences.instructions" :disabled="applicationPreferencesSaving" rows="12"></textarea>
+              <small>Codex odczytuje zapisane tu dane kontaktowe, preferencje i odpowiedzi przy obsłudze zatwierdzonych ofert.</small>
+            </div>
+            <button class="primary-button" :disabled="applicationPreferencesSaving || !Object.keys(applicationPreferenceChanges).length" type="submit"><Check :size="16" /> Zapisz preferencje aplikowania</button>
+          </form>
           <section class="settings-card danger-zone">
             <div><h2>Guzik zagłady</h2><p>Usuwa wszystkie oferty, oceny, decyzje, aplikacje i ustawienia. Najpierw zostanie utworzona pełna kopia bazy.</p></div>
             <button class="soft-button danger" :disabled="operation.status === 'running'" @click="error = ''; databaseResetConfirmation = ''; showDatabaseReset = true"><ThumbsDown :size="16" /> Wyczyść całą bazę</button>

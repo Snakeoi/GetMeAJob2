@@ -33,3 +33,9 @@ DEFAULT_CANDIDATE_PROFILE = {
     "summary": "",
     "facts": [],
 }
+
+DEFAULT_APPLICATION_PREFERENCES = {
+    "instructions": "",
+    "resume_path_pl": "",
+    "resume_path_en": "",
+}

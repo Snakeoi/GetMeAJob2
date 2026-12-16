@@ -119,6 +119,29 @@ def create_app(service: JobService | None = None, storage_path: Path | None = No
         offer, warning = service.import_url(url)
         return jsonify({"offer": offer, "warning": warning})
 
+    @app.get("/api/offers/<offer_id>/comments")
+    def list_comments(offer_id: str) -> Any:
+        return jsonify(store.list_comments(offer_id))
+
+    @app.post("/api/offers/<offer_id>/comments")
+    def add_comment(offer_id: str) -> Any:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise ValueError("Podaj treść komentarza")
+        return jsonify(store.save_comment(offer_id, payload.get("body"))), 201
+
+    @app.patch("/api/offers/<offer_id>/comments/<int:comment_id>")
+    def edit_comment(offer_id: str, comment_id: int) -> Any:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            raise ValueError("Podaj treść komentarza")
+        return jsonify(store.save_comment(offer_id, payload.get("body"), comment_id))
+
+    @app.delete("/api/offers/<offer_id>/comments/<int:comment_id>")
+    def delete_comment(offer_id: str, comment_id: int) -> Any:
+        store.delete_comment(offer_id, comment_id)
+        return jsonify({"ok": True})
+
     @app.post("/api/offers/<offer_id>/decision")
     def decide(offer_id: str) -> Any:
         payload = request.get_json(silent=True) or {}
@@ -146,6 +169,12 @@ def create_app(service: JobService | None = None, storage_path: Path | None = No
         payload = request.get_json(silent=True) or {}
         confirmation = str(payload.get("confirmation") or "").strip()
         store.mark_submitted(offer_id, confirmation, str(payload.get("notes") or ""))
+        return jsonify({"ok": True})
+
+    @app.post("/api/applications/<offer_id>/stage")
+    def set_application_stage(offer_id: str) -> Any:
+        payload = request.get_json(silent=True) or {}
+        store.set_application_stage(offer_id, str(payload.get("status") or ""))
         return jsonify({"ok": True})
 
     @app.post("/api/applications/<offer_id>/not-submitted")
@@ -191,6 +220,18 @@ def create_app(service: JobService | None = None, storage_path: Path | None = No
             raise ValueError("Progi muszą być liczbami całkowitymi 0–100; próg odrzucenia nie może przekraczać progu zatwierdzenia")
         store.set_setting("decision_profile", current)
         return jsonify(current)
+
+    @app.route("/api/application-preferences", methods=["GET", "PUT"])
+    def application_preferences() -> Any:
+        if request.headers.get("X-Local-Token") != app.config["LOCAL_TOKEN"]:
+            return jsonify({"error": "Invalid local session token"}), 403
+        preferences = (
+            store.update_application_preferences(request.get_json(silent=True))
+            if request.method == "PUT" else store.application_preferences()
+        )
+        response = jsonify(preferences)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.put("/api/candidate-profile")
     def set_candidate_profile() -> Any:

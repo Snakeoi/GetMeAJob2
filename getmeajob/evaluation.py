@@ -94,6 +94,8 @@ class CodexEvaluator:
 
     def __init__(self, executable: str | None = None, timeout_seconds: int = 180, model: str | None = None):
         bundled = (
+            Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+            Path("/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
             Path("/Applications/ChatGPT.app/Contents/Resources/codex"),
             Path("/Applications/Codex.app/Contents/Resources/codex"),
         )

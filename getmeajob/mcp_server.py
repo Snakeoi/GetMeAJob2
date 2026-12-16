@@ -34,17 +34,44 @@ def create_mcp_server(storage_path: Path | None = None) -> FastMCP:
         return json.dumps(store.get_setting("search_profile"), ensure_ascii=False)
 
     @server.tool()
+    def get_application_preferences() -> str:
+        """Read the owner's private instructions, saved answers and PL/EN CV paths for approved job applications."""
+        return json.dumps(store.application_preferences(), ensure_ascii=False)
+
+    @server.tool()
+    def update_application_preferences(
+        instructions: str | None = None,
+        resume_path_pl: str | None = None,
+        resume_path_en: str | None = None,
+    ) -> str:
+        """Update preferences only at the owner's request. Instructions replace the full text. Omitted fields are preserved; an empty string clears a field."""
+        changes = {
+            key: value for key, value in {
+                "instructions": instructions,
+                "resume_path_pl": resume_path_pl,
+                "resume_path_en": resume_path_en,
+            }.items() if value is not None
+        }
+        store.update_application_preferences(changes)
+        return json.dumps({"ok": True}, ensure_ascii=False)
+
+    @server.tool()
     def get_approved_applications() -> str:
-        """Read only applications the owner approved in the desktop app. Includes the local CV path."""
+        """Read only approved applications, with a local CV path selected by offer language. Also read get_application_preferences before filling forms."""
         approved = [item for item in store.applications() if item["status"] == "approved"]
-        result = [
-            {
+        preferences = store.application_preferences()
+        default_resume = store.get_setting("resume_path")
+        result = []
+        for item in approved:
+            offer = store.get_offer(item["offer_id"])
+            if offer is None:
+                continue
+            resume = preferences.get(f"resume_path_{offer['description_language']}") or default_resume
+            result.append({
                 "application": item,
-                "offer": store.get_offer(item["offer_id"]),
-                "resume_path": store.get_setting("resume_path"),
-            }
-            for item in approved
-        ]
+                "offer": offer,
+                "resume_path": resume,
+            })
         return json.dumps(result, ensure_ascii=False)
 
     @server.tool()

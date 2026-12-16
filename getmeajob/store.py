@@ -8,7 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import DEFAULT_CANDIDATE_PROFILE, DEFAULT_DECISION_PROFILE, DEFAULT_SEARCH_PROFILE
+from .config import (
+    DEFAULT_APPLICATION_PREFERENCES,
+    DEFAULT_CANDIDATE_PROFILE,
+    DEFAULT_DECISION_PROFILE,
+    DEFAULT_SEARCH_PROFILE,
+)
 from .description_language import description_language
 
 
@@ -89,6 +94,14 @@ class Store:
                     result_json TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS evaluations_offer_idx ON evaluations(offer_id, id DESC);
+                CREATE TABLE IF NOT EXISTS offer_comments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    offer_id TEXT NOT NULL REFERENCES offers(id) ON DELETE CASCADE,
+                    body TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS offer_comments_offer_idx ON offer_comments(offer_id, id DESC);
                 CREATE TABLE IF NOT EXISTS applications (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     offer_id TEXT NOT NULL UNIQUE REFERENCES offers(id),
@@ -117,6 +130,36 @@ class Store:
                 "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
                 (key, json.dumps(value, ensure_ascii=False)),
             )
+
+    def application_preferences(self) -> dict[str, str]:
+        return {**DEFAULT_APPLICATION_PREFERENCES, **(self.get_setting("application_preferences") or {})}
+
+    def update_application_preferences(self, changes: dict[str, str]) -> dict[str, str]:
+        if not isinstance(changes, dict) or changes.keys() - DEFAULT_APPLICATION_PREFERENCES.keys():
+            raise ValueError("Nieprawidłowe pola preferencji aplikowania")
+        changes = dict(changes)
+        for key, value in changes.items():
+            if not isinstance(value, str) or "\x00" in value:
+                raise ValueError("Preferencje aplikowania muszą być tekstem")
+            value = value.strip()
+            if key != "instructions" and value:
+                path = Path(value)
+                if not path.is_absolute() or path.suffix.lower() != ".pdf":
+                    raise ValueError("Podaj pełną ścieżkę do pliku PDF")
+            changes[key] = value
+
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT value_json FROM settings WHERE key = 'application_preferences'"
+            ).fetchone()
+            preferences = {**DEFAULT_APPLICATION_PREFERENCES, **(json.loads(row[0]) if row else {}), **changes}
+            conn.execute(
+                "INSERT INTO settings(key, value_json) VALUES ('application_preferences', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                (json.dumps(preferences, ensure_ascii=False),),
+            )
+        return preferences
 
     def set_resume(self, path: Path, original_name: str) -> None:
         with self.connection() as conn:
@@ -155,6 +198,7 @@ class Store:
             source.backup(destination)
 
         with self.connection() as conn:
+            conn.execute("DELETE FROM offer_comments")
             conn.execute("DELETE FROM applications")
             conn.execute("DELETE FROM evaluations")
             conn.execute("DELETE FROM offer_snapshots")
@@ -170,7 +214,7 @@ class Store:
                 ),
             )
             conn.execute(
-                "DELETE FROM sqlite_sequence WHERE name IN ('offer_snapshots', 'evaluations', 'applications')"
+                "DELETE FROM sqlite_sequence WHERE name IN ('offer_snapshots', 'evaluations', 'applications', 'offer_comments')"
             )
         return backup_path
 
@@ -286,6 +330,45 @@ class Store:
                 ),
             )
 
+    def list_comments(self, offer_id: str) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if not conn.execute("SELECT 1 FROM offers WHERE id=?", (offer_id,)).fetchone():
+                raise ValueError("Nie znaleziono oferty")
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM offer_comments WHERE offer_id=? ORDER BY id DESC", (offer_id,)
+            )]
+
+    def save_comment(self, offer_id: str, body: str, comment_id: int | None = None) -> dict[str, Any]:
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("Wpisz treść komentarza")
+        body = body.strip()
+        if len(body) > 10000:
+            raise ValueError("Komentarz może mieć najwyżej 10 000 znaków")
+        with self.connection() as conn:
+            if not conn.execute("SELECT 1 FROM offers WHERE id=?", (offer_id,)).fetchone():
+                raise ValueError("Nie znaleziono oferty")
+            now = utc_now()
+            if comment_id is None:
+                result = conn.execute(
+                    "INSERT INTO offer_comments(offer_id, body, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    (offer_id, body, now, now),
+                )
+                comment_id = result.lastrowid
+            else:
+                result = conn.execute(
+                    "UPDATE offer_comments SET body=?, updated_at=? WHERE id=? AND offer_id=?",
+                    (body, now, comment_id, offer_id),
+                )
+                if result.rowcount != 1:
+                    raise ValueError("Nie znaleziono komentarza dla tej oferty")
+            return dict(conn.execute("SELECT * FROM offer_comments WHERE id=?", (comment_id,)).fetchone())
+
+    def delete_comment(self, offer_id: str, comment_id: int) -> None:
+        with self.connection() as conn:
+            result = conn.execute("DELETE FROM offer_comments WHERE id=? AND offer_id=?", (comment_id, offer_id))
+            if result.rowcount != 1:
+                raise ValueError("Nie znaleziono komentarza dla tej oferty")
+
     def set_decision(self, offer_id: str, decision: str) -> None:
         if decision not in {"none", "approved", "rejected"}:
             raise ValueError("Invalid decision")
@@ -293,7 +376,7 @@ class Store:
             if not conn.execute("SELECT 1 FROM offers WHERE id = ?", (offer_id,)).fetchone():
                 raise ValueError("Offer not found")
             application = conn.execute("SELECT status FROM applications WHERE offer_id = ?", (offer_id,)).fetchone()
-            if application and application["status"] == "submitted":
+            if application and application["status"] in {"submitted", "recruitment", "failed"}:
                 raise ValueError("Wysłanej aplikacji nie można ponownie zatwierdzić ani odrzucić")
             conn.execute("UPDATE offers SET decision = ? WHERE id = ?", (decision, offer_id))
             if decision == "approved":
@@ -328,7 +411,7 @@ class Store:
                    )
                    LEFT JOIN applications a ON a.offer_id = o.id
                    WHERE o.status = 'active' AND o.decision = 'none'
-                     AND (a.id IS NULL OR a.status != 'submitted')"""
+                     AND (a.id IS NULL OR a.status = 'approved')"""
             ).fetchall()
             selected = []
             for row in rows:
@@ -364,6 +447,25 @@ class Store:
                 "UPDATE applications SET status='submitted', submitted_at=?, confirmation=?, notes=? WHERE offer_id=?",
                 (utc_now(), confirmation, notes, offer_id),
             )
+
+    def set_application_stage(self, offer_id: str, status: str) -> None:
+        """Change a post-submission stage without changing submission evidence."""
+        transitions = {
+            "submitted": ("recruitment", "failed"),
+            "recruitment": ("submitted", "failed"),
+            "failed": ("submitted", "recruitment"),
+        }
+        if status not in transitions:
+            raise ValueError("Nieprawidłowy etap aplikacji")
+        allowed = transitions[status]
+        placeholders = ", ".join("?" for _ in allowed)
+        with self.connection() as conn:
+            result = conn.execute(
+                f"UPDATE applications SET status=? WHERE offer_id=? AND status IN ({placeholders})",
+                (status, offer_id, *allowed),
+            )
+            if result.rowcount != 1:
+                raise ValueError("Nie można przenieść aplikacji z obecnego etapu")
 
     def mark_not_submitted(self, offer_id: str) -> None:
         with self.connection() as conn:
