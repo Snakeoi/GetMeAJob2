@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import platform
 from pathlib import Path
 
 
@@ -8,6 +9,8 @@ def data_dir() -> Path:
     override = os.environ.get("GETMEAJOB_DATA_DIR")
     if override:
         return Path(override).expanduser().resolve()
+    if platform.system() == "Windows":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "GetMeAJob"
     return Path.home() / "Library" / "Application Support" / "GetMeAJob"
 
 

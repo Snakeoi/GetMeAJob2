@@ -242,10 +242,10 @@ class PracujSource:
         try:
             completed = subprocess.run(
                 [
-                    "/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+                    "curl", "--fail", "--silent", "--show-error", "--location",
                     "--max-time", "30", reader_url,
                 ],
-                text=True,
+                encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=35,

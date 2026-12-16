@@ -49,11 +49,16 @@ def test_executable_override(monkeypatch):
     assert CodexEvaluator(executable='/explicit/codex').executable == '/explicit/codex'
 
 
-def test_bundled_executable_and_path_fallback(monkeypatch):
+@pytest.fixture
+def macos(monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+
+
+def test_bundled_executable_and_path_fallback(monkeypatch, macos):
     monkeypatch.delenv('GETMEAJOB_CODEX_EXECUTABLE', raising=False)
-    monkeypatch.setattr(Path, 'is_file', lambda path: str(path) == '/Applications/ChatGPT.app/Contents/Resources/codex')
+    monkeypatch.setattr(Path, 'is_file', lambda path: path.as_posix() == '/Applications/ChatGPT.app/Contents/Resources/codex')
     monkeypatch.setattr('os.access', lambda *args: True)
-    assert CodexEvaluator().executable == '/Applications/ChatGPT.app/Contents/Resources/codex'
+    assert Path(CodexEvaluator().executable).as_posix() == '/Applications/ChatGPT.app/Contents/Resources/codex'
     monkeypatch.setattr(Path, 'is_file', lambda path: False)
     assert CodexEvaluator().executable == 'codex'
 
@@ -62,17 +67,62 @@ def test_bundled_executable_and_path_fallback(monkeypatch):
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
     '/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
 ])
-def test_nested_app_bundle_is_preferred_over_legacy_and_path(monkeypatch, bundled_path):
+def test_nested_app_bundle_is_preferred_over_legacy_and_path(monkeypatch, bundled_path, macos):
     monkeypatch.delenv('GETMEAJOB_CODEX_EXECUTABLE', raising=False)
-    monkeypatch.setattr(Path, 'is_file', lambda path: str(path) in {
+    monkeypatch.setattr(Path, 'is_file', lambda path: path.as_posix() in {
         bundled_path, '/Applications/ChatGPT.app/Contents/Resources/codex',
     })
     monkeypatch.setattr('os.access', lambda *args: True)
-    assert CodexEvaluator().executable == bundled_path
+    assert Path(CodexEvaluator().executable).as_posix() == bundled_path
 
 
-def test_non_executable_bundle_falls_back_to_path(monkeypatch):
+def test_non_executable_bundle_falls_back_to_path(monkeypatch, macos):
     monkeypatch.delenv('GETMEAJOB_CODEX_EXECUTABLE', raising=False)
     monkeypatch.setattr(Path, 'is_file', lambda path: True)
     monkeypatch.setattr('os.access', lambda *args: False)
     assert CodexEvaluator().executable == 'codex'
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.delenv("GETMEAJOB_CODEX_EXECUTABLE", raising=False)
+    monkeypatch.delenv("CODEX_APP_RUNTIME_CLI_PATH", raising=False)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+
+
+def test_windows_runtime_before_path(windows, monkeypatch, tmp_path):
+    cli = tmp_path / "Codex App" / "codex.exe"
+    cli.parent.mkdir()
+    cli.touch()
+    monkeypatch.setenv("CODEX_APP_RUNTIME_CLI_PATH", str(cli))
+    monkeypatch.setattr("shutil.which", lambda name: "other.exe")
+    assert CodexEvaluator().executable == str(cli)
+
+
+def test_windows_store_package(windows, monkeypatch, tmp_path):
+    package = tmp_path / "Windows Apps" / "OpenAI.Codex_1"
+    cli = package / "app/resources/codex.exe"
+    cli.parent.mkdir(parents=True)
+    cli.touch()
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 0, f"{package}\r\n", "",
+    ))
+    assert CodexEvaluator().executable == str(cli)
+
+
+@pytest.mark.parametrize("available", ["codex.exe", "codex.cmd", None])
+def test_windows_path(windows, monkeypatch, available):
+    monkeypatch.setattr("shutil.which", lambda name: name if name == available else None)
+    monkeypatch.setattr("getmeajob.codex_cli._store_cli", lambda: None)
+    assert CodexEvaluator().executable == (available or "codex")
+
+
+def test_windows_data_directory(windows, monkeypatch, tmp_path):
+    from getmeajob.config import data_dir
+
+    monkeypatch.delenv("GETMEAJOB_DATA_DIR", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert data_dir() == tmp_path / "GetMeAJob"
+    monkeypatch.setenv("GETMEAJOB_DATA_DIR", str(tmp_path / "custom"))
+    assert data_dir() == (tmp_path / "custom").resolve()
